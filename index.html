@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#0a0014">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Neon Serpent</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{width:100%;height:100%;overflow:hidden;background:#0a0014;
+  font-family:'Courier New',monospace;user-select:none;-webkit-user-select:none;
+  touch-action:none;-webkit-tap-highlight-color:transparent;
+  display:flex;align-items:center;justify-content:center}
+canvas{display:block;border-radius:14px;
+  box-shadow:0 0 60px rgba(180,0,255,.35),0 0 120px rgba(0,255,255,.15)}
+#hud{position:fixed;top:14px;left:0;right:0;display:flex;justify-content:space-between;
+  padding:0 18px;pointer-events:none;font-size:14px;letter-spacing:1px;z-index:5}
+#hud .item{background:rgba(10,0,20,.7);border:1px solid rgba(180,0,255,.4);
+  padding:6px 12px;border-radius:8px;backdrop-filter:blur(6px)}
+#hud .score{color:#00ffff;text-shadow:0 0 10px #00ffff}
+#hud .best{color:#ff2ec4;text-shadow:0 0 10px #ff2ec4}
+#overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;
+  background:rgba(10,0,20,.88);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+  z-index:10;transition:opacity .3s}
+#overlay.hidden{opacity:0;pointer-events:none}
+.content{text-align:center;color:#fff;padding:20px;max-width:90vw}
+h1{font-size:clamp(28px,8vw,52px);letter-spacing:5px;margin-bottom:14px;
+  color:#ff2ec4;text-shadow:0 0 20px #ff2ec4,0 0 40px #ff2ec4;
+  animation:glow 2s ease-in-out infinite}
+@keyframes glow{0%,100%{filter:brightness(1)}50%{filter:brightness(1.4)}}
+p{font-size:clamp(13px,4vw,16px);line-height:1.7;color:#ccc;margin-bottom:26px}
+p b{color:#00ffff}
+#btn{font-family:inherit;font-size:clamp(16px,5vw,20px);font-weight:bold;
+  padding:14px 40px;background:transparent;color:#00ffff;border:2px solid #00ffff;
+  border-radius:10px;cursor:pointer;letter-spacing:3px;transition:all .2s;
+  text-shadow:0 0 10px #00ffff;
+  box-shadow:0 0 20px rgba(0,255,255,.3),inset 0 0 20px rgba(0,255,255,.08)}
+#btn:hover{background:#00ffff;color:#0a0014;box-shadow:0 0 30px #00ffff}
+#btn:active{transform:scale(.95)}
+#dl{position:fixed;bottom:14px;right:14px;font-family:inherit;font-size:12px;
+  font-weight:bold;padding:9px 16px;letter-spacing:1px;color:#ff2ec4;
+  border:2px solid #ff2ec4;background:rgba(10,0,20,.8);border-radius:8px;
+  cursor:pointer;text-shadow:0 0 8px #ff2ec4;
+  box-shadow:0 0 14px rgba(255,46,196,.3);z-index:20;
+  transition:all .2s;backdrop-filter:blur(6px)}
+#dl:hover{background:#ff2ec4;color:#0a0014;box-shadow:0 0 22px #ff2ec4}
+#dl:active{transform:scale(.95)}
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="hud">
+  <div class="item score">ОЧКИ: <span id="score">0</span></div>
+  <div class="item best">РЕКОРД: <span id="best">0</span></div>
+</div>
+<div id="overlay">
+  <div class="content">
+    <h1>NEON SERPENT</h1>
+    <p>Управляй змейкой. Собирай <b>еду</b>, не врезайся в себя.<br>
+    Золотая звезда даёт <b>+50</b> и растёт быстрее.<br>
+    <small>Стрелки / WASD / свайп · Пробел — пауза</small></p>
+    <button id="btn">ИГРАТЬ</button>
+  </div>
+</div>
+<button id="dl">⬇ Скачать</button>
+<script>
+'use strict';
+/* Снимок исходного HTML для скачивания (сделан до любых изменений DOM) */
+const SELF_HTML = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
+
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const $score = document.getElementById('score');
+const $best = document.getElementById('best');
+const overlay = document.getElementById('overlay');
+const overlayBtn = document.getElementById('btn');
+const dlBtn = document.getElementById('dl');
+
+const COLS = 22, ROWS = 22;
+let cell = 24, W = 528, H = 528;
+
+function resize(){
+  const maxSize = Math.min(innerWidth, innerHeight) * 0.86;
+  cell = Math.max(10, Math.floor(maxSize / COLS));
+  W = cell * COLS; H = cell * ROWS;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = W * dpr;
+  canvas.height = H * dpr;
+  canvas.style.width = W + 'px';
+  canvas.style.height = H + 'px';
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+addEventListener('resize', resize);
+resize();
+
+let state = 'menu';
+let snake, prevSnake, dir, nextDir;
+let food, golden, goldenTimer;
+let score = 0;
+let best = +(localStorage.getItem('neonSerpentBest') || 0);
+let moveTimer = 0, moveInterval = 150;
+let eaten = 0;
+let shakeTimer = 0;
+let particles = [];
+$best.textContent = best;
+
+function emptyCells(){
+  const out = [];
+  for (let y = 0; y < ROWS; y++)
+    for (let x = 0; x < COLS; x++){
+      if (snake.some(s => s.x === x && s.y === y)) continue;
+      if (food && food.x === x && food.y === y) continue;
+      if (golden && golden.x === x && golden.y === y) continue;
+      out.push({x, y});
+    }
+  return out;
+}
+function randomEmpty(){
+  const c = emptyCells();
+  return c[Math.floor(Math.random() * c.length)] || {x: 1, y: 1};
+}
+function spawnFood(){ food = randomEmpty(); }
+function spawnGolden(){ golden = randomEmpty(); goldenTimer = 6000; }
+
+function reset(){
+  const cy = Math.floor(ROWS/2);
+  snake = [{x:5, y:cy}, {x:4, y:cy}, {x:3, y:cy}];
+  prevSnake = snake.map(s => ({...s}));
+  dir = {x: 1, y: 0};
+  nextDir = {x: 1, y: 0};
+  score = 0; eaten = 0;
+  moveInterval = 150; moveTimer = 0;
+  golden = null; goldenTimer = 0;
+  particles = []; food = null;
+  spawnFood();
+  state = 'playing';
+  $score.textContent = '0';
+}
+
+function setDir(x, y){
+  if (state !== 'playing') return;
+  if (x === -dir.x && y === -dir.y) return;
+  if (x === dir.x && y === dir.y) return;
+  nextDir = {x, y};
+}
+
+addEventListener('keydown', e => {
+  switch (e.key){
+    case 'ArrowUp': case 'w': case 'W': case 'ц': case 'Ц': setDir(0,-1); e.preventDefault(); break;
+    case 'ArrowDown': case 's': case 'S': case 'ы': case 'Ы': setDir(0,1); e.preventDefault(); break;
+    case 'ArrowLeft': case 'a': case 'A': case 'ф': case 'Ф': setDir(-1,0); e.preventDefault(); break;
+    case 'ArrowRight': case 'd': case 'D': case 'в': case 'В': setDir(1,0); e.preventDefault(); break;
+    case ' ': case 'Escape':
+      if (state === 'playing'){
+        state = 'paused';
+        showOverlay('ПАУЗА', 'Нажми, чтобы продолжить', 'ПРОДОЛЖИТЬ', resume);
+      } else if (state === 'paused') resume();
+      e.preventDefault(); break;
+  }
+});
+
+let touchStart = null;
+canvas.addEventListener('touchstart', e => {
+  const t = e.touches[0];
+  touchStart = {x: t.clientX, y: t.clientY};
+}, {passive: true});
+canvas.addEventListener('touchmove', e => {
+  e.preventDefault();
+  if (!touchStart) return;
+  const t = e.touches[0];
+  const dx = t.clientX - touchStart.x;
+  const dy = t.clientY - touchStart.y;
+  if (Math.hypot(dx, dy) < 24) return;
+  if (Math.abs(dx) > Math.abs(dy)) setDir(dx > 0 ? 1 : -1, 0);
+  else setDir(0, dy > 0 ? 1 : -1);
+  touchStart = {x: t.clientX, y: t.clientY};
+}, {passive: false});
+canvas.addEventListener('touchend', () => { touchStart = null; }, {passive: true});
+
+function step(){
+  dir = nextDir;
+  const head = snake[0];
+  let nx = (head.x + dir.x + COLS) % COLS;
+  let ny = (head.y + dir.y + ROWS) % ROWS;
+
+  const willEatFood = food && nx === food.x && ny === food.y;
+  const willEatGold = golden && nx === golden.x && ny === golden.y;
+  const willGrow = willEatFood || willEatGold;
+
+  const bodyToCheck = willGrow ? snake : snake.slice(0, -1);
+  if (bodyToCheck.some(s => s.x === nx && s.y === ny)){ gameOver(); return; }
+
+  const old = snake.map(s => ({...s}));
+  prevSnake = [old[0], ...old];
+  snake.unshift({x: nx, y: ny});
+  if (!willGrow) snake.pop();
+  prevSnake = prevSnake.slice(0, snake.length);
+
+  if (willEatFood){
+    score += 10; eaten++;
+    burst(nx, ny, '#00ffff', 14);
+    spawnFood();
+    moveInterval = Math.max(65, moveInterval - 3);
+    if (eaten % 5 === 0 && !golden) spawnGolden();
+  }
+  if (willEatGold){
+    score += 50;
+    burst(nx, ny, '#ffdd00', 26);
+    burst(nx, ny, '#ff2ec4', 14);
+    golden = null; goldenTimer = 0;
+    snake.push({...snake[snake.length - 1]});
+    prevSnake.push({...prevSnake[prevSnake.length - 1]});
+  }
+  $score.textContent = score;
+}
+
+function burst(cx, cy, color, n){
+  for (let i = 0; i < n; i++){
+    const a = Math.random() * Math.PI * 2;
+    const s = Math.random() * 4 + 1;
+    particles.push({
+      x: cx * cell + cell/2, y: cy * cell + cell/2,
+      vx: Math.cos(a) * s, vy: Math.sin(a) * s,
+      life: 1, color, r: Math.random() * 2.5 + 1
+    });
+  }
+}
+
+function gameOver(){
+  state = 'gameover';
+  shakeTimer = 320;
+  if (score > best){
+    best = score;
+    localStorage.setItem('neonSerpentBest', best);
+    $best.textContent = best;
+  }
+  showOverlay('ИГРА ОКОНЧЕНА',
+    `Очки: <b>${score}</b><br>Рекорд: <b>${best}</b>`,
+    'ЕЩЁ РАЗ', start);
+}
+
+function showOverlay(title, text, btnText, action){
+  overlay.querySelector('h1').textContent = title;
+  overlay.querySelector('p').innerHTML = text;
+  overlayBtn.textContent = btnText;
+  overlayBtn.onclick = action;
+  overlay.classList.remove('hidden');
+}
+function start(){ reset(); overlay.classList.add('hidden'); }
+function resume(){ state = 'playing'; overlay.classList.add('hidden'); }
+overlayBtn.onclick = start;
+
+/* ===== Кнопка скачивания ===== */
+dlBtn.onclick = () => {
+  const blob = new Blob([SELF_HTML], {type: 'text/html;charset=utf-8'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'neon-serpent.html';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  const orig = dlBtn.textContent;
+  dlBtn.textContent = '✓ Скачано';
+  setTimeout(() => dlBtn.textContent = orig, 1500);
+};
+
+/* ===== Отрисовка ===== */
+function roundRect(x, y, w, h, r){
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+function lerp(a, b, t){ return a + (b - a) * t; }
+function lerpPos(a, b, t){
+  const dx = b.x - a.x, dy = b.y - a.y;
+  if (Math.abs(dx) > 1.5 || Math.abs(dy) > 1.5) return b;
+  return {x: lerp(a.x, b.x, t), y: lerp(a.y, b.y, t)};
+}
+
+let lastT = performance.now();
+function frame(now){
+  const dt = Math.min(now - lastT, 60);
+  lastT = now;
+
+  if (state === 'playing'){
+    moveTimer += dt;
+    while (moveTimer >= moveInterval && state === 'playing'){
+      moveTimer -= moveInterval;
+      step();
+    }
+    if (golden){
+      goldenTimer -= dt;
+      if (goldenTimer <= 0) golden = null;
+    }
+  }
+
+  for (let i = particles.length - 1; i >= 0; i--){
+    const p = particles[i];
+    p.x += p.vx; p.y += p.vy;
+    p.vx *= 0.96; p.vy *= 0.96;
+    p.life -= dt / 500;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+  if (shakeTimer > 0) shakeTimer -= dt;
+
+  render();
+  requestAnimationFrame(frame);
+}
+
+function render(){
+  ctx.save();
+  if (shakeTimer > 0){
+    const s = shakeTimer / 320 * 6;
+    ctx.translate((Math.random()-.5)*s, (Math.random()-.5)*s);
+  }
+
+  const bg = ctx.createRadialGradient(W/2, H/2, 0, W/2, H/2, Math.max(W, H));
+  bg.addColorStop(0, '#14002a');
+  bg.addColorStop(1, '#05000d');
+  ctx.fillStyle = bg;
+  ctx.fillRect(-20, -20, W + 40, H + 40);
+
+  ctx.strokeStyle = 'rgba(180,0,255,0.06)';
+  ctx.lineWidth = 1;
+  for (let x = 1; x < COLS; x++){
+    ctx.beginPath(); ctx.moveTo(x*cell, 0); ctx.lineTo(x*cell, H); ctx.stroke();
+  }
+  for (let y = 1; y < ROWS; y++){
+    ctx.beginPath(); ctx.moveTo(0, y*cell); ctx.lineTo(W, y*cell); ctx.stroke();
+  }
+
+  if (food){
+    const t = performance.now() / 400;
+    const pulse = 0.75 + Math.sin(t) * 0.25;
+    const cx = food.x*cell + cell/2, cy = food.y*cell + cell/2;
+    ctx.save();
+    ctx.shadowColor = '#00ffff'; ctx.shadowBlur = 20 * pulse;
+    ctx.fillStyle = '#00ffff';
+    ctx.beginPath(); ctx.arc(cx, cy, cell*0.32*pulse, 0, Math.PI*2); ctx.fill();
+    ctx.restore();
+  }
+
+  if (golden){
+    const t = performance.now() / 300;
+    const scale = 1 + Math.sin(t) * 0.15;
+    const cx = golden.x*cell + cell/2, cy = golden.y*cell + cell/2;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(t * 0.5);
+    ctx.shadowColor = '#ffdd00'; ctx.shadowBlur = 25;
+    ctx.fillStyle = '#ffdd00';
+    const R = cell*0.4*scale, r = R*0.5;
+    ctx.beginPath();
+    for (let i = 0; i < 5; i++){
+      const a1 = i * (Math.PI*2/5) - Math.PI/2;
+      const a2 = a1 + Math.PI/5;
+      ctx.lineTo(Math.cos(a1)*R, Math.sin(a1)*R);
+      ctx.lineTo(Math.cos(a2)*r, Math.sin(a2)*r);
+    }
+    ctx.closePath(); ctx.fill();
+    ctx.restore();
+  }
+
+  const t = state === 'playing' ? Math.min(moveTimer / moveInterval, 1) : 1;
+  const segs = snake.map((s, i) => lerpPos(prevSnake[i] || s, s, t));
+  const total = segs.length;
+
+  for (let i = total - 1; i >= 0; i--){
+    const s = segs[i];
+    const cx = s.x*cell + cell/2, cy = s.y*cell + cell/2;
+    const ratio = 1 - i / total;
+    const size = cell * (0.62 + ratio * 0.22);
+    const hue = 300 - ratio * 120;
+    ctx.save();
+    if (i === 0){
+      ctx.shadowColor = '#00ffff';
+      ctx.shadowBlur = 22;
+    } else {
+      ctx.shadowColor = `hsl(${hue},100%,60%)`;
+      ctx.shadowBlur = 10;
+    }
+    ctx.fillStyle = `hsl(${hue},100%,${50 + ratio*20}%)`;
+    roundRect(cx - size/2, cy - size/2, size, size, size * 0.32);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  if (total > 0 && state === 'playing'){
+    const h = segs[0];
+    const cx = h.x*cell + cell/2, cy = h.y*cell + cell/2;
+    const eyeOff = cell * 0.13, eyeR = cell * 0.075;
+    const perp = {x: -dir.y, y: dir.x};
+    ctx.fillStyle = '#0a0014';
+    for (const side of [-1, 1]){
+      const ex = cx + dir.x*cell*0.1 + perp.x*eyeOff*side;
+      const ey = cy + dir.y*cell*0.1 + perp.y*eyeOff*side;
+      ctx.beginPath(); ctx.arc(ex, ey, eyeR, 0, Math.PI*2); ctx.fill();
+    }
+  }
+
+  for (const p of particles){
+    ctx.globalAlpha = p.life;
+    ctx.fillStyle = p.color;
+    ctx.shadowColor = p.color;
+    ctx.shadowBlur = 12;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.r*p.life, 0, Math.PI*2); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  ctx.shadowBlur = 0;
+  ctx.restore();
+}
+
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
